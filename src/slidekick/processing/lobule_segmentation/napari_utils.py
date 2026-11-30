@@ -291,8 +291,43 @@ def run_napari_preview_action(
     except Exception:
         _status_setting = None
 
+    # Block on a *local* Qt event loop instead of napari.run().
+    #
+    # napari.run() calls QApplication.exec_(). The first preview in a pipeline
+    # run opens fine, but every later one (e.g. after stepping Back to re-tune
+    # preprocessing) nests a second QApplication.exec_(), which does not
+    # reliably return when the viewer is closed — so the pipeline hangs after
+    # the preview window disappears (symptom: it freezes at the next console
+    # message, e.g. "Now applying filters..."). A local QEventLoop that we quit
+    # explicitly on button-press/close returns correctly whether or not an outer
+    # Qt loop is already running.
+    from qtpy.QtCore import QEventLoop
+    from qtpy.QtWidgets import QApplication
+
+    loop = QEventLoop()
+    done = {"flag": False}
+
+    def _finish(*_args: Any) -> None:
+        if done["flag"]:
+            return
+        done["flag"] = True
+        if loop.isRunning():
+            loop.quit()
+
+    # The button handlers call viewer.close(); the title-bar X closes it too.
+    # Either destroys the Qt window, which fires destroyed -> _finish.
     try:
-        napari.run()
+        viewer.window._qt_window.destroyed.connect(_finish)
+    except Exception:
+        pass
+
+    try:
+        if QApplication.instance() is None:
+            # No Qt app yet (standalone first call with no viewer-created app):
+            # napari.run() creates and runs one.
+            napari.run()
+        elif not done["flag"]:
+            loop.exec_()
     finally:
         if _status_setting is not None:
             _status_setting.update_status_based_on_layer = _prev_status
