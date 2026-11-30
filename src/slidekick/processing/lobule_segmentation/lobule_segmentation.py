@@ -1059,7 +1059,12 @@ class LobuleSegmentor(BaseOperator):
         if action == "abort":
             raise PipelineAbort()
         if action == "back":
-            raise PipelineBack(1)
+            # Step 1 ("load + filter") is a non-interactive compute step: landing
+            # there just reloads from cache and bounces straight back here, so Back
+            # appeared to do nothing. Return to step 0, the interactive
+            # preprocessing / filter-tuning preview, which is the screen the user
+            # actually means by "load + filter".
+            raise PipelineBack(0)
         _apply_pending()
         return state["cv"], state["pf"], state["tis"], state["holes"]
 
@@ -1926,7 +1931,7 @@ class LobuleSegmentor(BaseOperator):
                         target = int(e.target_step)
 
                         step_name = {
-                            0: "preprocessing preview",
+                            0: "load + filter (preprocessing preview)",
                             1: "load + filter",
                             3: "vessel detection",
                             4: "post-processing + final preview",

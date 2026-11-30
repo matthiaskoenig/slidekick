@@ -600,6 +600,7 @@ class ValisRegistrator(BaseOperator):
         """
         import napari
         from magicgui.widgets import ComboBox, PushButton, Container, Label, SpinBox
+        from qtpy.QtCore import QEventLoop
 
         stages = self._available_stages()
         default_stage = self._resolve_stage(self.registration_stage)
@@ -611,10 +612,23 @@ class ValisRegistrator(BaseOperator):
 
         viewer = napari.Viewer(title="VALIS registration preview")
 
+        # We block on a local Qt event loop rather than napari.run(): that way
+        # control reliably returns to the pipeline (e.g. back to load + filter)
+        # even when this runs nested inside the app's existing Qt event loop,
+        # where napari.run() would never return.
+        loop = QEventLoop()
+
         # Mutable layer bookkeeping, rebuilt whenever the preview px changes.
         state = {"stage_layers": {}, "view_layers": {}, "views": []}
         active = {"view": default_stage}
         result = {"apply": False, "stage": default_stage}
+        done = {"flag": False}
+
+        def _finish():
+            if done["flag"]:
+                return
+            done["flag"] = True
+            loop.quit()
 
         def _build_layers(entries):
             """(Re)create one colored, additive layer per slide per view."""
@@ -718,11 +732,13 @@ class ValisRegistrator(BaseOperator):
         def _on_apply(_=None):
             result["apply"] = True
             result["stage"] = stage_combo.value
+            _finish()
             viewer.close()
 
         @abort_btn.changed.connect
         def _on_abort(_=None):
             result["apply"] = False
+            _finish()
             viewer.close()
 
         # One-key cycling for speed; keeps zoom/pan intact between flips.
@@ -734,7 +750,15 @@ class ValisRegistrator(BaseOperator):
                                    cycle_btn, apply_btn, abort_btn])
         viewer.window.add_dock_widget(panel, area="right", name="Registration")
 
-        napari.run()  # blocks until the viewer is closed
+        # Closing the window with the 'X' releases the loop too (treated as abort).
+        try:
+            viewer.window._qt_window.destroyed.connect(_finish)
+        except Exception:
+            pass
+
+        # Block here until Apply / Abort / window-close, then hand control back.
+        if not done["flag"]:
+            loop.exec_()
 
         return result["apply"], result["stage"]
 
